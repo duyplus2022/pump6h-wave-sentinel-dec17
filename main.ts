@@ -35,19 +35,19 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 // the graduation band (real >= 48) get a bigger target stake.
 const WV_AGE_MAX = 300;
 const WV_TRADES_MIN = 15;
-const WV_FLOW60_MIN = 10;
+const WV_FLOW60_MIN = 14;
 const WV_BUYERS_MIN = 8;
 const WV_DIP_MIN = 0.05;
 const WV_REAL_MIN = 8;
 const WV_MAX_ENTRIES_PER_MINT = 2;
 const WV_REAL_MAX = 48;
 const WV_STAKE = 0.14;
-const WV_TARGET = 0.45;
+const WV_TARGET = 0.28;
 // Graduation lane: band coins on a violent wave, no dip requirement — the reference
 // run's two biggest winners entered at real 50-53 with dip ~0% and net60 +24/+50.
 const GW_REAL_MIN = 48;
 const GW_REAL_MAX = 70;
-const GW_FLOW60_MIN = 15;
+const GW_FLOW60_MIN = 20;
 const GW_AGE_MAX = 1500;
 const WV_GRAD_STAKE = 0.3;
 const WV_GRAD_TARGET = 0.5;
