@@ -35,8 +35,8 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 // the graduation band (real >= 48) get a bigger target stake.
 const WV_AGE_MAX = 300;
 const WV_TRADES_MIN = 15;
-const WV_FLOW60_MIN = 12;
-const WV_BUYERS_MIN = 8;
+const WV_FLOW60_MIN = 16;
+const WV_BUYERS_MIN = 10;
 const WV_DIP_MIN = 0.05;
 const WV_REAL_MIN = 8;
 const WV_MAX_ENTRIES_PER_MINT = 2;
@@ -450,7 +450,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     if (netFlow(m, slot, 60) < WV_FLOW60_MIN) continue;
     if (1 - price / peakPrice(m, slot, 200) < WV_DIP_MIN) continue;
     const avgCost = Number(pos.cost_lamports) / Number(pos.token_amount);
-    if (avgCost <= 0 || price / avgCost - 1 < 0.05) continue;
+    if (avgCost <= 0 || price / avgCost - 1 < 0.1) continue;
     const want = SOL(0.12 * stakeScale);
     const cap = state.maxBuyLamports(mint);
     const spend = want < cap ? want : cap;
