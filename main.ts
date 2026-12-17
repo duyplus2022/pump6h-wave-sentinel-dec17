@@ -33,12 +33,13 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 // the wave with a passive 0-bps bid, held for a median of 13 slots. The trade is a
 // scalp of the wave itself, not a hold: exit the moment flow fades. Coins already in
 // the graduation band (real >= 48) get a bigger target stake.
-const WV_AGE_MAX = 400;
+const WV_AGE_MAX = 300;
 const WV_TRADES_MIN = 15;
-const WV_FLOW60_MIN = 4;
-const WV_BUYERS_MIN = 6;
-const WV_DIP_MIN = 0.04;
-const WV_REAL_MIN = 6;
+const WV_FLOW60_MIN = 8;
+const WV_BUYERS_MIN = 8;
+const WV_DIP_MIN = 0.08;
+const WV_REAL_MIN = 8;
+const WV_MAX_ENTRIES_PER_MINT = 2;
 const WV_REAL_MAX = 60;
 const WV_STAKE = 0.14;
 const WV_TARGET = 0.28;
@@ -73,7 +74,7 @@ const MIN_AGE_SLOTS = 0;
 const MIN_TRADES = 10;
 const ACTIVE_WINDOW = 30; // slots; a coin must have traded this recently
 const ACTIVE_MIN_TRADES = 3;
-const COOLDOWN_SLOTS = 60;
+const COOLDOWN_SLOTS = 200;
 
 // Scalp exits: the wave is the trade. Sell when 20-slot flow turns negative, take
 // half at +30%, trail the rest tight, hard-stop at -12%, and never sit in a position
@@ -141,6 +142,7 @@ const memory = new Map<Pubkey, MintMemory>();
 const held = new Map<Pubkey, PositionMemory>();
 const roundTripped = new Set<Pubkey>();
 const boughtMints = new Set<Pubkey>();
+const entryCount = new Map<Pubkey, number>();
 
 let startSlot = -1;
 let peakEquity = 0;
@@ -282,7 +284,7 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
       if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
       else if (pm.peakPrice >= avgCost * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
       else if (gain <= -HARD_STOP_PCT) sellAll = true;
-      else if (netFlow(m, slot, 20) < 0 && gain < TRAIL_ARM_PCT) sellAll = true;
+      else if (netFlow(m, slot, 30) < 0 && gain < TRAIL_ARM_PCT) sellAll = true;
       else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
       else if (slot - m.lastTradeSlot >= FADE_SLOTS) sellAll = true;
     }
@@ -323,6 +325,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     if (spend > freeCash) return false;
     const tag = branch === 'wave' ? 'w' : branch === 'gradwave' ? 'g' : 'q';
     orders.push({ side: 'buy', mint, quote_lamports: spend, max_slippage_bps: slippageBps, client_id: nextId(tag) });
+    entryCount.set(mint, (entryCount.get(mint) ?? 0) + 1);
     freeCash -= spend;
     slotsLeft--;
     held.set(mint, {
@@ -350,6 +353,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     if (!curve || curve.complete) continue;
     const m = memOf(mint, slot);
     if (slot < m.cooldownUntil) continue;
+    if ((entryCount.get(mint) ?? 0) >= WV_MAX_ENTRIES_PER_MINT) continue;
     if (slot - m.firstSeenSlot < MIN_AGE_SLOTS) continue;
     if (m.tradesSeen < MIN_TRADES) continue;
     if (tradesIn(m, slot, ACTIVE_WINDOW) < ACTIVE_MIN_TRADES) continue;
