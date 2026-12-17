@@ -32,7 +32,9 @@ const GM_REAL_MIN = 48; // SOL of real reserve
 const GM_REAL_MAX = 70;
 const GM_FLOW_MIN = 1.2; // SOL net flow over the flow window
 const GM_BUYERS_MIN = 5;
-const GM_STAKE = 0.5;
+const GM_STAKE = 0.7;
+const GM_ADD_STAKE = 0.4; // pyramid add once the position is +10%
+const GM_ADD_GAIN = 0.1;
 const GM_SLIPPAGE_BPS = 100;
 
 // Retail Micro-Pullback
@@ -40,7 +42,8 @@ const MP_REAL_MIN = 12;
 const MP_REAL_MAX = 48;
 const MP_DIP_MIN = 0.12; // fraction below recent peak
 const MP_DIP_MAX = 0.25;
-const MP_FLOW30_MIN = 0; // buyers must already be returning
+const MP_FLOW30_MIN = 0.15; // buyers must already be returning
+const MP_RECOVERY = 1.02; // price must sit 2% above its 30-slot low: the dip is turning
 const MP_BUYERS_MIN = 4;
 const MP_STAKE = 0.35;
 const MP_SLIPPAGE_BPS = 25; // passive bid: fill only at/below decision price
@@ -56,14 +59,14 @@ const MIN_AGE_SLOTS = 300;
 const MIN_TRADES = 40;
 const ACTIVE_WINDOW = 30; // slots; a coin must have traded this recently
 const ACTIVE_MIN_TRADES = 3;
-const COOLDOWN_SLOTS = 300;
+const COOLDOWN_SLOTS = 400;
 
 // Exits
 const TP1_PCT = 0.25; // sell half
 const TP2_PCT = 0.6; // sell the rest
-const TRAIL_ARM_PCT = 0.08;
-const TRAIL_PCT = 0.1;
-const STOP_PCT = 0.1;
+const TRAIL_ARM_PCT = 0.1;
+const TRAIL_PCT = 0.12;
+const STOP_PCT = 0.12;
 const TIME_STOP_SLOTS = 800;
 const BIG_SELL_SOL = 1.0; // a single sell this large on a held coin trips an exit
 const FADE_SLOTS = 250; // no trades for this long on a held coin -> exit
@@ -110,9 +113,10 @@ interface MintMemory {
 
 interface PositionMemory {
   entrySlot: number;
-  entryPrice: number; // curve price at decision time
+  entryPrice: number; // decision-time price until the buy fill lands, then the fill price
   peakPrice: number;
   soldHalf: boolean;
+  added: boolean;
   probe: boolean;
   branch: string;
 }
@@ -171,6 +175,12 @@ function peakPrice(m: MintMemory, slot: number, window: number): number {
   return peak;
 }
 
+function lowPrice(m: MintMemory, slot: number, window: number): number {
+  let low = Infinity;
+  for (const p of m.prices) if (p.slot > slot - window && p.price < low) low = p.price;
+  return low === Infinity ? 0 : low;
+}
+
 function markEquity(state: BotState): number {
   let eq = Number(state.cash) / 1e9;
   for (const [mint, pos] of state.positions) {
@@ -213,6 +223,13 @@ function ingest(state: BotState, batch: Batch): void {
     if (fill.status !== 'filled') continue;
     if (fill.side === 'buy') {
       boughtMints.add(fill.mint);
+      const pm = held.get(fill.mint);
+      if (pm && BigInt(fill.token_amount) > 0n) {
+        // price the position off the real fill (SOL per token), not the decision quote
+        pm.entryPrice = Number(fill.quote_lamports) / Number(fill.token_amount);
+        pm.peakPrice = Math.max(pm.peakPrice, pm.entryPrice);
+        pm.entrySlot = fill.slot;
+      }
     } else if (boughtMints.has(fill.mint)) {
       // a filled sell after a filled buy = a round trip (stake sizes keep it >= 0.01 SOL)
       if (!state.positions.has(fill.mint)) roundTripped.add(fill.mint);
@@ -301,6 +318,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
       entryPrice: curvePrice(state, mint),
       peakPrice: curvePrice(state, mint),
       soldHalf: false,
+      added: false,
       probe: branch === 'probe',
       branch,
     });
@@ -333,22 +351,41 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const real = realSol(state, mint);
 
     const buyers = recentBuyers(m, slot, FLOW_WINDOW);
-    if (real >= GM_REAL_MIN && real <= GM_REAL_MAX && flow >= GM_FLOW_MIN && buyers >= GM_BUYERS_MIN && dip <= 0.08) {
+    const recovering = price >= lowPrice(m, slot, 30) * MP_RECOVERY;
+    if (real >= GM_REAL_MIN && real <= GM_REAL_MAX && flow >= GM_FLOW_MIN && buyers >= GM_BUYERS_MIN && dip <= 0.04) {
       tryBuy(mint, GM_STAKE, GM_SLIPPAGE_BPS, 'graduation');
     } else if (
       real >= MP_REAL_MIN && real <= MP_REAL_MAX && dip >= MP_DIP_MIN && dip <= MP_DIP_MAX &&
-      netFlow(m, slot, 30) > MP_FLOW30_MIN && buyers >= MP_BUYERS_MIN
+      netFlow(m, slot, 30) > MP_FLOW30_MIN && buyers >= MP_BUYERS_MIN && recovering
     ) {
       tryBuy(mint, MP_STAKE, MP_SLIPPAGE_BPS, 'pullback');
-    } else if (real >= DD_REAL_MIN && dip >= DD_DIP_MIN && netFlow(m, slot, 30) > 0 && buyers >= 3) {
+    } else if (real >= DD_REAL_MIN && dip >= DD_DIP_MIN && netFlow(m, slot, 30) > 0 && buyers >= 3 && recovering) {
       tryBuy(mint, DD_STAKE, DD_SLIPPAGE_BPS, 'deepdip');
     }
   }
 
-  // Guardrail governor: pace probes so the round-trip count clears the bar.
+  // Pyramid: a graduation position already +10% with the curve still climbing gets one add.
+  for (const [mint, pm] of held) {
+    if (pm.branch !== 'graduation' || pm.added || pm.probe) continue;
+    if (!state.positions.has(mint) || pendingOn(state, mint)) continue;
+    const price = curvePrice(state, mint);
+    if (price <= 0 || pm.entryPrice <= 0) continue;
+    if (price / pm.entryPrice - 1 >= GM_ADD_GAIN && realSol(state, mint) >= 58) {
+      const want = SOL(GM_ADD_STAKE * stakeScale);
+      const cap = state.maxBuyLamports(mint);
+      const spend = want < cap ? want : cap;
+      if (spend >= SOL(0.05) && spend <= freeCash) {
+        orders.push({ side: 'buy', mint, quote_lamports: spend, max_slippage_bps: GM_SLIPPAGE_BPS, client_id: nextId('a') });
+        freeCash -= spend;
+        pm.added = true;
+      }
+    }
+  }
+
+  // Guardrail governor: probes only in the back half, and only while the round-trip
+  // count is genuinely short of the 20-coin bar (strategy entries normally cover it).
   const elapsed = startSlot >= 0 ? slot - startSlot : 0;
-  const paceNeeded = Math.floor((elapsed / WINDOW_SLOTS) * RT_TARGET);
-  const behind = roundTripped.size + held.size < Math.max(paceNeeded, elapsed > WINDOW_SLOTS / 2 ? RT_MINIMUM : 0);
+  const behind = elapsed > WINDOW_SLOTS * 0.55 && roundTripped.size + held.size < RT_MINIMUM + 2;
   if (behind && slotsLeft > 0) {
     for (const mint of tradedNow) {
       if (slotsLeft <= 0) break;
