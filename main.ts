@@ -27,20 +27,19 @@ import type { BotState, Batch, OrderInput, Pubkey } from './vendor/makefun-bot.t
 
 const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 
-// Ignition Dip — the primary branch. A young coin in its first inflow wave: strong
-// net flow and several distinct buyers, bought only on a pullback of >=8% off the
-// 100-slot peak, with a 0-bps passive bid so the fill lands at or below the
-// decision price. Buying the 48-70 SOL band instead means buying the distribution
-// top: on the dev window those coins peak right at the band and bleed to zero.
-const IG_REAL_MIN = 3;
-const IG_REAL_MAX = 40;
-const IG_FLOW40_MIN = 1.2;
-const IG_BUYERS_MIN = 6;
-const IG_DIP_MIN = 0.05;
-const IG_DIP_MAX = 0.3;
-const IG_AGE_MAX = 3000;
-const IG_STAKE = 0.2;
-const IG_SLIPPAGE_BPS = 0;
+// Early Snipe — the primary branch. On the dev window, coins that ever reach 30 SOL
+// of real reserve do almost all of it inside their first 100 slots (median net flow
+// 27 SOL, 37 distinct buyers), while dead coins stall near 0.5 SOL. So the entry
+// window is the first ~120 slots: strong early net flow, several distinct buyers,
+// and the price still within 3x of its first trade. Later entries buy the top of
+// the distribution; the 48-70 SOL band peaks and bleeds to zero.
+const IG_REAL_MAX = 25;
+const IG_FLOW_MIN = 1.5; // net SOL since first sight (window capped at 120 slots)
+const IG_BUYERS_MIN = 5;
+const IG_AGE_MAX = 120;
+const IG_MAX_MULTIPLE = 3; // price vs first-trade price
+const IG_STAKE = 0.25;
+const IG_SLIPPAGE_BPS = 300; // fast tape: fill certainty beats passive bidding here
 
 // Runner — a mid-size curve still climbing hard on sustained two-window flow.
 const RN_REAL_MIN = 25;
@@ -78,21 +77,21 @@ const ACTIVE_WINDOW = 30; // slots; a coin must have traded this recently
 const ACTIVE_MIN_TRADES = 3;
 const COOLDOWN_SLOTS = 200;
 
-// Exits follow the pump.fun payoff shape: most coins die, a few run 5-20x. So there
-// is no early take-profit — a wide trailing stop (armed at +60%) is the only winner
-// exit, the principal comes out on the first big sell after +100%, and losers are
-// cut by fade/time, not by a tight price stop the curve gaps straight through.
-const TRAIL_ARM_PCT = 0.6;
-const TRAIL_PCT = 0.3;
-const PRINCIPAL_OUT_PCT = 1.0; // at +100%, a big sell takes half off the table
-const TIME_STOP_SLOTS = 1500;
+// Exits follow the pump.fun payoff shape: most coins die, a few run 5-20x. Half
+// comes off at 2x (the stake is back), the rest rides a 35% trailing stop armed at
+// +50%. Losers are cut by fade/time — a tight price stop just gaps through on a
+// dying curve and pays the fee twice.
+const TP1_PCT = 1.0; // sell half at 2x
+const TRAIL_ARM_PCT = 0.5;
+const TRAIL_PCT = 0.35;
+const TIME_STOP_SLOTS = 2000;
 const TIME_STOP_MAX_GAIN = 0;
-const BIG_SELL_SOL = 1.0; // a single sell this large on a held coin trips an exit
-const FADE_SLOTS = 200; // no trades for this long on a held coin -> exit
+const BIG_SELL_SOL = 2.0; // a single sell this large on a held coin trips an exit
+const FADE_SLOTS = 150; // no trades for this long on a held coin -> exit
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
-const MAX_POSITIONS = 10;
+const MAX_POSITIONS = 12;
 const DD_HALVE = 0.25;
 const DD_STOP = 0.4;
 
@@ -127,6 +126,7 @@ interface MintMemory {
   lastTradeSlot: number;
   tradesSeen: number;
   firstSeenSlot: number;
+  firstPrice: number; // curve price at the first trade seen (0 until then)
   cooldownUntil: number;
 }
 
@@ -152,7 +152,7 @@ let orderSeq = 0;
 function memOf(mint: Pubkey, slot: number): MintMemory {
   let m = memory.get(mint);
   if (!m) {
-    m = { flow: [], prices: [], lastTradeSlot: -1, tradesSeen: 0, firstSeenSlot: slot, cooldownUntil: -1 };
+    m = { flow: [], prices: [], lastTradeSlot: -1, tradesSeen: 0, firstSeenSlot: slot, firstPrice: 0, cooldownUntil: -1 };
     memory.set(mint, m);
   }
   return m;
@@ -230,7 +230,10 @@ function ingest(state: BotState, batch: Batch): void {
       m.lastTradeSlot = ev.slot;
       m.tradesSeen++;
       const price = Number(ev.virtual_quote_reserves) / Number(ev.virtual_token_reserves);
-      if (price > 0) m.prices.push({ slot: ev.slot, price });
+      if (price > 0) {
+        m.prices.push({ slot: ev.slot, price });
+        if (m.firstPrice === 0) m.firstPrice = price;
+      }
       // keep windows bounded
       while (m.flow.length > 0 && m.flow[0].slot <= batch.slot - PEAK_WINDOW) m.flow.shift();
       while (m.prices.length > 0 && m.prices[0].slot <= batch.slot - PEAK_WINDOW) m.prices.shift();
@@ -285,7 +288,8 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
     if (pm.probe) {
       if (gain >= 0.06 || gain <= -0.06 || heldSlots >= PROBE_HOLD_SLOTS) sellAll = true;
     } else {
-      if (bigSell.has(mint) && gain >= PRINCIPAL_OUT_PCT && !pm.soldHalf) sellThird = true;
+      if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
+      else if (bigSell.has(mint) && gain < TRAIL_ARM_PCT) sellAll = true;
       else if (pm.peakPrice >= pm.entryPrice * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
       else if (realSol(state, mint) >= GRAD_LOCK_SOL && gain > 0.5) sellAll = true;
       else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
@@ -370,11 +374,10 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const buyers = recentBuyers(m, slot, FLOW_WINDOW);
     const recovering = price >= lowPrice(m, slot, 30) * MP_RECOVERY;
     const age = slot - m.firstSeenSlot;
-    const dip100 = 1 - price / peakPrice(m, slot, 100);
     if (
-      age <= IG_AGE_MAX && real >= IG_REAL_MIN && real <= IG_REAL_MAX &&
-      netFlow(m, slot, 40) >= IG_FLOW40_MIN && buyers >= IG_BUYERS_MIN &&
-      dip100 >= IG_DIP_MIN && dip100 <= IG_DIP_MAX
+      age <= IG_AGE_MAX && real <= IG_REAL_MAX && m.tradesSeen >= 8 &&
+      netFlow(m, slot, 120) >= IG_FLOW_MIN && buyers >= IG_BUYERS_MIN &&
+      m.firstPrice > 0 && price <= m.firstPrice * IG_MAX_MULTIPLE
     ) {
       tryBuy(mint, IG_STAKE, IG_SLIPPAGE_BPS, 'ignition');
     } else if (
