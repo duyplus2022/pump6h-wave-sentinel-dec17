@@ -252,8 +252,15 @@ function ingest(state: BotState, batch: Batch): void {
     }
   }
   for (const fill of batch.fills) {
-    if (fill.status !== 'filled') continue;
+    if (fill.status !== 'filled') {
+      // A rejected/failed buy (the usual fate of a 0-bps passive bid) must not leave
+      // the mint marked held: clear it so the next batch can re-bid while the signal
+      // holds. The bid only becomes a position when a fill actually lands.
+      if (fill.side === 'buy' && !state.positions.has(fill.mint)) held.delete(fill.mint);
+      continue;
+    }
     if (fill.side === 'buy') {
+      entryCount.set(fill.mint, (entryCount.get(fill.mint) ?? 0) + (held.has(fill.mint) && !boughtMints.has(fill.mint) ? 1 : 0));
       boughtMints.add(fill.mint);
       const pm = held.get(fill.mint);
       if (pm && BigInt(fill.token_amount) > 0n) {
@@ -342,7 +349,6 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     if (spend > freeCash) return false;
     const tag = branch === 'wave' ? 'w' : branch === 'gradwave' ? 'g' : 'q';
     orders.push({ side: 'buy', mint, quote_lamports: spend, max_slippage_bps: slippageBps, client_id: nextId(tag) });
-    entryCount.set(mint, (entryCount.get(mint) ?? 0) + 1);
     freeCash -= spend;
     slotsLeft--;
     held.set(mint, {
