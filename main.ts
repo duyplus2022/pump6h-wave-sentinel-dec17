@@ -31,10 +31,9 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 const GM_REAL_MIN = 48; // SOL of real reserve
 const GM_REAL_MAX = 70;
 const GM_FLOW_MIN = 1.2; // SOL net flow over the flow window
-const GM_BUYERS_MIN = 5;
-const GM_STAKE = 0.7;
-const GM_ADD_STAKE = 0.4; // pyramid add once the position is +10%
-const GM_ADD_GAIN = 0.1;
+const GM_FLOW120_MIN = 2.0; // and sustained over two windows: the curve is really climbing
+const GM_BUYERS_MIN = 6;
+const GM_STAKE = 0.4;
 const GM_SLIPPAGE_BPS = 100;
 
 // Retail Micro-Pullback
@@ -50,8 +49,9 @@ const MP_SLIPPAGE_BPS = 25; // passive bid: fill only at/below decision price
 
 // Deep-Dip Reversion
 const DD_REAL_MIN = 8;
-const DD_DIP_MIN = 0.3;
-const DD_STAKE = 0.25;
+const DD_DIP_MIN = 0.35;
+const DD_FLOW30_MIN = 0.3;
+const DD_STAKE = 0.2;
 const DD_SLIPPAGE_BPS = 25;
 
 // Shared entry filters
@@ -61,15 +61,16 @@ const ACTIVE_WINDOW = 30; // slots; a coin must have traded this recently
 const ACTIVE_MIN_TRADES = 3;
 const COOLDOWN_SLOTS = 400;
 
-// Exits
-const TP1_PCT = 0.25; // sell half
-const TP2_PCT = 0.6; // sell the rest
-const TRAIL_ARM_PCT = 0.1;
-const TRAIL_PCT = 0.12;
-const STOP_PCT = 0.12;
-const TIME_STOP_SLOTS = 800;
+// Exits: winners run. One partial take at +30%, then a wide trailing stop does the
+// rest; the time stop only cuts dead money (a position that never got going).
+const TP1_PCT = 0.3; // sell a third
+const TRAIL_ARM_PCT = 0.15;
+const TRAIL_PCT = 0.18;
+const STOP_PCT = 0.1;
+const TIME_STOP_SLOTS = 1200;
+const TIME_STOP_MAX_GAIN = 0.05;
 const BIG_SELL_SOL = 1.0; // a single sell this large on a held coin trips an exit
-const FADE_SLOTS = 250; // no trades for this long on a held coin -> exit
+const FADE_SLOTS = 150; // no trades for this long on a held coin -> exit
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
@@ -262,26 +263,25 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
     const heldSlots = slot - pm.entrySlot;
 
     let sellAll = false;
-    let sellHalf = false;
+    let sellThird = false;
     if (pm.probe) {
-      if (gain >= 0.04 || gain <= -0.05 || heldSlots >= PROBE_HOLD_SLOTS) sellAll = true;
+      if (gain >= 0.06 || gain <= -0.06 || heldSlots >= PROBE_HOLD_SLOTS) sellAll = true;
     } else {
-      if (bigSell.has(mint)) sellAll = true;
+      if (bigSell.has(mint) && gain <= 0.05) sellAll = true;
       else if (gain <= -STOP_PCT) sellAll = true;
-      else if (gain >= TP2_PCT) sellAll = true;
-      else if (gain >= TP1_PCT && !pm.soldHalf) sellHalf = true;
+      else if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
       else if (pm.peakPrice >= pm.entryPrice * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
-      else if (realSol(state, mint) >= GRAD_LOCK_SOL && gain > 0) sellAll = true;
-      else if (heldSlots >= TIME_STOP_SLOTS) sellAll = true;
+      else if (realSol(state, mint) >= GRAD_LOCK_SOL && gain > 0.1) sellAll = true;
+      else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
       else if (slot - m.lastTradeSlot >= FADE_SLOTS && gain <= 0) sellAll = true;
     }
 
     if (sellAll) {
-      orders.push({ side: 'sell', mint, token_amount: pos.token_amount, max_slippage_bps: 800, client_id: nextId('x') });
+      orders.push({ side: 'sell', mint, token_amount: pos.token_amount, max_slippage_bps: 1500, client_id: nextId('x') });
       held.delete(mint);
       m.cooldownUntil = slot + COOLDOWN_SLOTS;
-    } else if (sellHalf) {
-      orders.push({ side: 'sell', mint, token_amount: pos.token_amount / 2n, max_slippage_bps: 800, client_id: nextId('h') });
+    } else if (sellThird) {
+      orders.push({ side: 'sell', mint, token_amount: pos.token_amount / 3n, max_slippage_bps: 1000, client_id: nextId('h') });
       pm.soldHalf = true;
     }
   }
@@ -353,33 +353,18 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
 
     const buyers = recentBuyers(m, slot, FLOW_WINDOW);
     const recovering = price >= lowPrice(m, slot, 30) * MP_RECOVERY;
-    if (real >= GM_REAL_MIN && real <= GM_REAL_MAX && flow >= GM_FLOW_MIN && buyers >= GM_BUYERS_MIN && dip <= 0.04) {
+    if (
+      real >= GM_REAL_MIN && real <= GM_REAL_MAX && flow >= GM_FLOW_MIN &&
+      netFlow(m, slot, 120) >= GM_FLOW120_MIN && buyers >= GM_BUYERS_MIN && dip <= 0.03
+    ) {
       tryBuy(mint, GM_STAKE, GM_SLIPPAGE_BPS, 'graduation');
     } else if (
       real >= MP_REAL_MIN && real <= MP_REAL_MAX && dip >= MP_DIP_MIN && dip <= MP_DIP_MAX &&
       netFlow(m, slot, 30) > MP_FLOW30_MIN && buyers >= MP_BUYERS_MIN && recovering
     ) {
       tryBuy(mint, MP_STAKE, MP_SLIPPAGE_BPS, 'pullback');
-    } else if (real >= DD_REAL_MIN && dip >= DD_DIP_MIN && netFlow(m, slot, 30) > 0 && buyers >= 3 && recovering) {
+    } else if (real >= DD_REAL_MIN && dip >= DD_DIP_MIN && netFlow(m, slot, 30) > DD_FLOW30_MIN && buyers >= 3 && recovering) {
       tryBuy(mint, DD_STAKE, DD_SLIPPAGE_BPS, 'deepdip');
-    }
-  }
-
-  // Pyramid: a graduation position already +10% with the curve still climbing gets one add.
-  for (const [mint, pm] of held) {
-    if (pm.branch !== 'graduation' || pm.added || pm.probe) continue;
-    if (!state.positions.has(mint) || pendingOn(state, mint)) continue;
-    const price = curvePrice(state, mint);
-    if (price <= 0 || pm.entryPrice <= 0) continue;
-    if (price / pm.entryPrice - 1 >= GM_ADD_GAIN && realSol(state, mint) >= 58) {
-      const want = SOL(GM_ADD_STAKE * stakeScale);
-      const cap = state.maxBuyLamports(mint);
-      const spend = want < cap ? want : cap;
-      if (spend >= SOL(0.05) && spend <= freeCash) {
-        orders.push({ side: 'buy', mint, quote_lamports: spend, max_slippage_bps: GM_SLIPPAGE_BPS, client_id: nextId('a') });
-        freeCash -= spend;
-        pm.added = true;
-      }
     }
   }
 
