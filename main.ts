@@ -122,6 +122,7 @@ interface FlowTick {
   slot: number;
   sol: number; // signed: buys +, sells -
   buyer: string | null;
+  price: number; // curve price after this trade (for VWAP)
 }
 
 interface PriceTick {
@@ -210,6 +211,24 @@ function lowPrice(m: MintMemory, slot: number, window: number): number {
   return low === Infinity ? 0 : low;
 }
 
+function priceAgo(m: MintMemory, slot: number, ago: number): number {
+  let best = 0;
+  for (const p of m.prices) if (p.slot <= slot - ago) best = p.price;
+  return best;
+}
+
+function vwap(m: MintMemory, slot: number, window: number): number {
+  let pv = 0;
+  let v = 0;
+  for (const t of m.flow) {
+    if (t.slot > slot - window && t.price > 0) {
+      pv += t.price * Math.abs(t.sol);
+      v += Math.abs(t.sol);
+    }
+  }
+  return v > 0 ? pv / v : 0;
+}
+
 function markEquity(state: BotState): number {
   let eq = Number(state.cash) / 1e9;
   for (const [mint, pos] of state.positions) {
@@ -236,10 +255,10 @@ function ingest(state: BotState, batch: Batch): void {
     if (ev.event === 'TradeEvent') {
       const m = memOf(ev.mint, batch.slot);
       const sol = Number(ev.quote_amount) / 1e9;
-      m.flow.push({ slot: ev.slot, sol: ev.is_buy ? sol : -sol, buyer: ev.is_buy ? ev.user : null });
+      const price = Number(ev.virtual_quote_reserves) / Number(ev.virtual_token_reserves);
+      m.flow.push({ slot: ev.slot, sol: ev.is_buy ? sol : -sol, buyer: ev.is_buy ? ev.user : null, price });
       m.lastTradeSlot = ev.slot;
       m.tradesSeen++;
-      const price = Number(ev.virtual_quote_reserves) / Number(ev.virtual_token_reserves);
       if (price > 0) {
         m.prices.push({ slot: ev.slot, price });
         if (m.firstPrice === 0) m.firstPrice = price;
@@ -392,6 +411,13 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const buyers = recentBuyers(m, slot, 60);
     const age = slot - m.firstSeenSlot;
     const dip200 = 1 - price / peakPrice(m, slot, 200);
+    // Dip-print filter: reference forensics show winning entries print while the
+    // price is falling over the last 5 slots and sits near its 20-slot VWAP —
+    // buying the dip, not chasing the batch's last uptick.
+    const p5 = priceAgo(m, slot, 5);
+    const mom5 = p5 > 0 ? price / p5 - 1 : 0;
+    const vw = vwap(m, slot, 20);
+    const dipPrint = mom5 <= -0.02 && (vw <= 0 || price <= vw * 1.05);
     if (
       age <= GW_AGE_MAX && real >= GW_REAL_MIN && real <= GW_REAL_MAX &&
       netFlow(m, slot, 60) >= GW_FLOW60_MIN && buyers >= WV_BUYERS_MIN
@@ -399,7 +425,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
       tryBuy(mint, WV_GRAD_STAKE, WV_SLIPPAGE_BPS, 'gradwave');
     } else if (
       age <= WV_AGE_MAX && m.tradesSeen >= WV_TRADES_MIN && real >= WV_REAL_MIN && real <= WV_REAL_MAX &&
-      netFlow(m, slot, 60) >= WV_FLOW60_MIN && buyers >= WV_BUYERS_MIN && dip200 >= WV_DIP_MIN
+      netFlow(m, slot, 60) >= WV_FLOW60_MIN && buyers >= WV_BUYERS_MIN && dip200 >= WV_DIP_MIN && dipPrint
     ) {
       tryBuy(mint, WV_STAKE, WV_SLIPPAGE_BPS, 'wave');
     }
