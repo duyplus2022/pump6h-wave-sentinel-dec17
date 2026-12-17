@@ -34,12 +34,12 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 // top: on the dev window those coins peak right at the band and bleed to zero.
 const IG_REAL_MIN = 3;
 const IG_REAL_MAX = 40;
-const IG_FLOW40_MIN = 1.0;
-const IG_BUYERS_MIN = 5;
-const IG_DIP_MIN = 0.08;
-const IG_DIP_MAX = 0.35;
+const IG_FLOW40_MIN = 1.2;
+const IG_BUYERS_MIN = 6;
+const IG_DIP_MIN = 0.05;
+const IG_DIP_MAX = 0.3;
 const IG_AGE_MAX = 3000;
-const IG_STAKE = 0.3;
+const IG_STAKE = 0.2;
 const IG_SLIPPAGE_BPS = 0;
 
 // Runner — a mid-size curve still climbing hard on sustained two-window flow.
@@ -48,7 +48,7 @@ const RN_REAL_MAX = 48;
 const RN_FLOW120_MIN = 3.0;
 const RN_BUYERS_MIN = 6;
 const RN_DIP_MAX = 0.05;
-const RN_STAKE = 0.3;
+const RN_STAKE = 0.2;
 const RN_SLIPPAGE_BPS = 0;
 
 // Retail Micro-Pullback (established coins only)
@@ -78,20 +78,21 @@ const ACTIVE_WINDOW = 30; // slots; a coin must have traded this recently
 const ACTIVE_MIN_TRADES = 3;
 const COOLDOWN_SLOTS = 200;
 
-// Exits: winners run. One partial take at +30%, then a wide trailing stop does the
-// rest; the time stop only cuts dead money (a position that never got going).
-const TP1_PCT = 0.25; // sell half
-const TRAIL_ARM_PCT = 0.1;
-const TRAIL_PCT = 0.15;
-const STOP_PCT = 0.12;
-const TIME_STOP_SLOTS = 600;
-const TIME_STOP_MAX_GAIN = 0.05;
+// Exits follow the pump.fun payoff shape: most coins die, a few run 5-20x. So there
+// is no early take-profit — a wide trailing stop (armed at +60%) is the only winner
+// exit, the principal comes out on the first big sell after +100%, and losers are
+// cut by fade/time, not by a tight price stop the curve gaps straight through.
+const TRAIL_ARM_PCT = 0.6;
+const TRAIL_PCT = 0.3;
+const PRINCIPAL_OUT_PCT = 1.0; // at +100%, a big sell takes half off the table
+const TIME_STOP_SLOTS = 1500;
+const TIME_STOP_MAX_GAIN = 0;
 const BIG_SELL_SOL = 1.0; // a single sell this large on a held coin trips an exit
-const FADE_SLOTS = 120; // no trades for this long on a held coin -> exit
+const FADE_SLOTS = 200; // no trades for this long on a held coin -> exit
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
-const MAX_POSITIONS = 6;
+const MAX_POSITIONS = 10;
 const DD_HALVE = 0.25;
 const DD_STOP = 0.4;
 
@@ -284,13 +285,11 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
     if (pm.probe) {
       if (gain >= 0.06 || gain <= -0.06 || heldSlots >= PROBE_HOLD_SLOTS) sellAll = true;
     } else {
-      if (bigSell.has(mint) && gain <= 0.05) sellAll = true;
-      else if (gain <= -STOP_PCT) sellAll = true;
-      else if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
+      if (bigSell.has(mint) && gain >= PRINCIPAL_OUT_PCT && !pm.soldHalf) sellThird = true;
       else if (pm.peakPrice >= pm.entryPrice * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
-      else if (realSol(state, mint) >= GRAD_LOCK_SOL && gain > 0.1) sellAll = true;
+      else if (realSol(state, mint) >= GRAD_LOCK_SOL && gain > 0.5) sellAll = true;
       else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
-      else if (slot - m.lastTradeSlot >= FADE_SLOTS && gain <= 0) sellAll = true;
+      else if (slot - m.lastTradeSlot >= FADE_SLOTS) sellAll = true;
     }
 
     if (sellAll) {
