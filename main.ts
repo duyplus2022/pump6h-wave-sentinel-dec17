@@ -310,7 +310,8 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const spend = want < cap ? want : cap;
     if (spend < SOL(0.05)) return false;
     if (spend > freeCash) return false;
-    orders.push({ side: 'buy', mint, quote_lamports: spend, max_slippage_bps: slippageBps, client_id: nextId('b') });
+    const tag = branch === 'graduation' ? 'g' : branch === 'pullback' ? 'p' : branch === 'deepdip' ? 'd' : 'q';
+    orders.push({ side: 'buy', mint, quote_lamports: spend, max_slippage_bps: slippageBps, client_id: nextId(tag) });
     freeCash -= spend;
     slotsLeft--;
     held.set(mint, {
