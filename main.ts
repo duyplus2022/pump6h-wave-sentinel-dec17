@@ -260,14 +260,6 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
   const orders: OrderInput[] = [];
   const slot = batch.slot;
 
-  // big sells in this batch, per mint
-  const bigSell = new Set<Pubkey>();
-  for (const ev of batch.events) {
-    if (ev.event === 'TradeEvent' && !ev.is_buy && Number(ev.quote_amount) / 1e9 >= BIG_SELL_SOL) {
-      bigSell.add(ev.mint);
-    }
-  }
-
   for (const [mint, pos] of state.positions) {
     const pm = held.get(mint);
     if (!pm) continue;
