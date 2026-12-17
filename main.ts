@@ -89,8 +89,8 @@ const TRAIL_PCT = 0.35;
 const TIME_STOP_SLOTS = 2000;
 const TIME_STOP_MAX_GAIN = 0;
 const BIG_SELL_SOL = 2.0; // a single sell this large on a held coin trips an exit
-const FADE_SLOTS = 150; // no trades for this long on a held coin -> exit
-const FLOW_BREAK_SOL = -0.5; // 30-slot net flow below this on a non-winning position -> exit, recycle
+const FADE_SLOTS = 100; // no trades for this long on a held coin -> exit
+const HARD_STOP_PCT = 0.3; // deep stop: frees the slot for a fresh signal
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
@@ -297,7 +297,7 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
       else if (bigSell.has(mint) && gain < TRAIL_ARM_PCT) sellAll = true;
       else if (pm.peakPrice >= avgCost * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
       else if (realSol(state, mint) >= GRAD_LOCK_SOL && gain > 0.5) sellAll = true;
-      else if (gain < 0.2 && netFlow(m, slot, 30) < FLOW_BREAK_SOL) sellAll = true;
+      else if (gain <= -HARD_STOP_PCT) sellAll = true;
       else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
       else if (slot - m.lastTradeSlot >= FADE_SLOTS) sellAll = true;
     }
@@ -377,7 +377,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const flow = netFlow(m, slot, FLOW_WINDOW);
     const real = realSol(state, mint);
 
-    const buyers = recentBuyers(m, slot, FLOW_WINDOW);
+    const buyers = recentBuyers(m, slot, 120);
     const recovering = price >= lowPrice(m, slot, 30) * MP_RECOVERY;
     const age = slot - m.firstSeenSlot;
     if (
