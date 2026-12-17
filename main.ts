@@ -35,15 +35,20 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 // the graduation band (real >= 48) get a bigger target stake.
 const WV_AGE_MAX = 300;
 const WV_TRADES_MIN = 15;
-const WV_FLOW60_MIN = 8;
+const WV_FLOW60_MIN = 12;
 const WV_BUYERS_MIN = 8;
-const WV_DIP_MIN = 0.08;
+const WV_DIP_MIN = 0.05;
 const WV_REAL_MIN = 8;
 const WV_MAX_ENTRIES_PER_MINT = 2;
-const WV_REAL_MAX = 60;
+const WV_REAL_MAX = 48;
 const WV_STAKE = 0.14;
 const WV_TARGET = 0.28;
-const WV_GRAD_REAL = 48;
+// Graduation lane: band coins on a violent wave, no dip requirement — the reference
+// run's two biggest winners entered at real 50-53 with dip ~0% and net60 +24/+50.
+const GW_REAL_MIN = 48;
+const GW_REAL_MAX = 70;
+const GW_FLOW60_MIN = 15;
+const GW_AGE_MAX = 1500;
 const WV_GRAD_STAKE = 0.3;
 const WV_GRAD_TARGET = 0.5;
 const WV_SLIPPAGE_BPS = 0;
@@ -382,11 +387,15 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const age = slot - m.firstSeenSlot;
     const dip200 = 1 - price / peakPrice(m, slot, 200);
     if (
+      age <= GW_AGE_MAX && real >= GW_REAL_MIN && real <= GW_REAL_MAX &&
+      netFlow(m, slot, 60) >= GW_FLOW60_MIN && buyers >= WV_BUYERS_MIN
+    ) {
+      tryBuy(mint, WV_GRAD_STAKE, WV_SLIPPAGE_BPS, 'gradwave');
+    } else if (
       age <= WV_AGE_MAX && m.tradesSeen >= WV_TRADES_MIN && real >= WV_REAL_MIN && real <= WV_REAL_MAX &&
       netFlow(m, slot, 60) >= WV_FLOW60_MIN && buyers >= WV_BUYERS_MIN && dip200 >= WV_DIP_MIN
     ) {
-      if (real >= WV_GRAD_REAL) tryBuy(mint, WV_GRAD_STAKE, WV_SLIPPAGE_BPS, 'gradwave');
-      else tryBuy(mint, WV_STAKE, WV_SLIPPAGE_BPS, 'wave');
+      tryBuy(mint, WV_STAKE, WV_SLIPPAGE_BPS, 'wave');
     }
   }
 
