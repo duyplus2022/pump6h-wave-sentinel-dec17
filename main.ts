@@ -27,18 +27,25 @@ import type { BotState, Batch, OrderInput, Pubkey } from './vendor/makefun-bot.t
 
 const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 
-// Graduation Magnet — coins in the 50-68 SOL real-reserve band bought on a >=5% dip
-// off the 200-slot peak. On the dev window 35 of 56 band coins complete (the harness
-// closes the position at the completion price); buying the dip inside the band, not
-// the band touch, is where the edge sits (offline sim: +13% mean, 52% win).
-// The bid is passive (0 bps) and persistent: re-bid every batch while the signal
-// holds, so fills land on downticks at or below the decision price.
-const GM_REAL_MIN = 50;
-const GM_REAL_MAX = 68;
-const GM_DIP_MIN = 0.05;
-const GM_STAKE = 0.15;
-const GM_TARGET = 0.45;
-const GM_SLIPPAGE_BPS = 0;
+// Wave Scalp — the primary (only) entry. Dev-window forensics on a +3.8 SOL reference
+// run show where the money is: young coins (median age 28 slots) in a violent inflow
+// wave (median 60-slot net flow +9.4 SOL, winners +19), bought on a small dip inside
+// the wave with a passive 0-bps bid, held for a median of 13 slots. The trade is a
+// scalp of the wave itself, not a hold: exit the moment flow fades. Coins already in
+// the graduation band (real >= 48) get a bigger target stake.
+const WV_AGE_MAX = 400;
+const WV_TRADES_MIN = 15;
+const WV_FLOW60_MIN = 4;
+const WV_BUYERS_MIN = 6;
+const WV_DIP_MIN = 0.04;
+const WV_REAL_MIN = 6;
+const WV_REAL_MAX = 60;
+const WV_STAKE = 0.14;
+const WV_TARGET = 0.28;
+const WV_GRAD_REAL = 48;
+const WV_GRAD_STAKE = 0.3;
+const WV_GRAD_TARGET = 0.5;
+const WV_SLIPPAGE_BPS = 0;
 
 // Retail Micro-Pullback (established coins only)
 const MP_REAL_MIN = 12;
@@ -62,24 +69,22 @@ const DD_TARGET = 0.3;
 const DD_SLIPPAGE_BPS = 0;
 
 // Shared entry filters
-const MIN_AGE_SLOTS = 200;
-const MIN_TRADES = 25;
+const MIN_AGE_SLOTS = 0;
+const MIN_TRADES = 10;
 const ACTIVE_WINDOW = 30; // slots; a coin must have traded this recently
 const ACTIVE_MIN_TRADES = 3;
-const COOLDOWN_SLOTS = 120;
+const COOLDOWN_SLOTS = 60;
 
-// Exits: graduation positions ride to completion behind a 25% trail (armed +15%)
-// with a real-reserve floor exit; pullback/deep-dip positions take profit fast.
-// A hard stop frees the slot; fade/time exits recycle dead money.
-const TP1_PCT = 0.4; // sell half
-const TRAIL_ARM_PCT = 0.25;
-const TRAIL_PCT = 0.2;
-const GM_REAL_FLOOR = 40; // graduation thesis broken below this real reserve
-const TIME_STOP_SLOTS = 500;
-const TIME_STOP_MAX_GAIN = 0;
-const BIG_SELL_SOL = 1.5; // a single sell this large on a held coin trips an exit
-const FADE_SLOTS = 100; // no trades for this long on a held coin -> exit
-const HARD_STOP_PCT = 0.18;
+// Scalp exits: the wave is the trade. Sell when 20-slot flow turns negative, take
+// half at +30%, trail the rest tight, hard-stop at -12%, and never sit in a position
+// that is not working after 80 slots.
+const TP1_PCT = 0.3; // sell half
+const TRAIL_ARM_PCT = 0.2;
+const TRAIL_PCT = 0.12;
+const TIME_STOP_SLOTS = 80;
+const TIME_STOP_MAX_GAIN = 0.1;
+const FADE_SLOTS = 40; // no trades for this long on a held coin -> exit
+const HARD_STOP_PCT = 0.12;
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
@@ -281,18 +286,11 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
     let sellThird = false;
     if (pm.probe) {
       if (gain >= 0.06 || gain <= -0.06 || heldSlots >= PROBE_HOLD_SLOTS) sellAll = true;
-    } else if (pm.branch === 'graduation') {
-      if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
-      else if (realSol(state, mint) < GM_REAL_FLOOR) sellAll = true;
-      else if (pm.peakPrice >= avgCost * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
-      else if (gain <= -HARD_STOP_PCT) sellAll = true;
-      else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
-      else if (slot - m.lastTradeSlot >= FADE_SLOTS) sellAll = true;
     } else {
       if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
-      else if (bigSell.has(mint) && gain < TRAIL_ARM_PCT) sellAll = true;
       else if (pm.peakPrice >= avgCost * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
       else if (gain <= -HARD_STOP_PCT) sellAll = true;
+      else if (netFlow(m, slot, 20) < 0 && gain < TRAIL_ARM_PCT) sellAll = true;
       else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
       else if (slot - m.lastTradeSlot >= FADE_SLOTS) sellAll = true;
     }
@@ -331,7 +329,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const spend = want < cap ? want : cap;
     if (spend < SOL(0.05)) return false;
     if (spend > freeCash) return false;
-    const tag = branch === 'graduation' ? 'g' : branch === 'pullback' ? 'p' : branch === 'deepdip' ? 'd' : 'q';
+    const tag = branch === 'wave' ? 'w' : branch === 'gradwave' ? 'g' : 'q';
     orders.push({ side: 'buy', mint, quote_lamports: spend, max_slippage_bps: slippageBps, client_id: nextId(tag) });
     freeCash -= spend;
     slotsLeft--;
@@ -372,21 +370,15 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const flow = netFlow(m, slot, FLOW_WINDOW);
     const real = realSol(state, mint);
 
-    const buyers = recentBuyers(m, slot, 120);
+    const buyers = recentBuyers(m, slot, 60);
     const age = slot - m.firstSeenSlot;
     const dip200 = 1 - price / peakPrice(m, slot, 200);
-    if (real >= GM_REAL_MIN && real <= GM_REAL_MAX && dip200 >= GM_DIP_MIN) {
-      tryBuy(mint, GM_STAKE, GM_SLIPPAGE_BPS, 'graduation');
-    } else if (
-      age >= MP_AGE_MIN && real >= MP_REAL_MIN && real <= MP_REAL_MAX && dip200 >= MP_DIP_MIN && dip200 <= MP_DIP_MAX &&
-      netFlow(m, slot, 30) > MP_FLOW30_MIN && buyers >= MP_BUYERS_MIN
+    if (
+      age <= WV_AGE_MAX && m.tradesSeen >= WV_TRADES_MIN && real >= WV_REAL_MIN && real <= WV_REAL_MAX &&
+      netFlow(m, slot, 60) >= WV_FLOW60_MIN && buyers >= WV_BUYERS_MIN && dip200 >= WV_DIP_MIN
     ) {
-      tryBuy(mint, MP_STAKE, MP_SLIPPAGE_BPS, 'pullback');
-    } else if (
-      age >= DD_AGE_MIN && real >= DD_REAL_MIN && dip200 >= DD_DIP_MIN &&
-      netFlow(m, slot, 30) > DD_FLOW30_MIN && buyers >= 3
-    ) {
-      tryBuy(mint, DD_STAKE, DD_SLIPPAGE_BPS, 'deepdip');
+      if (real >= WV_GRAD_REAL) tryBuy(mint, WV_GRAD_STAKE, WV_SLIPPAGE_BPS, 'gradwave');
+      else tryBuy(mint, WV_STAKE, WV_SLIPPAGE_BPS, 'wave');
     }
   }
 
@@ -396,7 +388,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     if (pm.probe || pm.soldHalf) continue;
     const pos = state.positions.get(mint);
     if (!pos || pendingOn(state, mint)) continue;
-    const target = pm.branch === 'graduation' ? GM_TARGET : pm.branch === 'pullback' ? MP_TARGET : pm.branch === 'deepdip' ? DD_TARGET : 0;
+    const target = pm.branch === 'gradwave' ? WV_GRAD_TARGET : pm.branch === 'wave' ? WV_TARGET : 0;
     if (target <= 0) continue;
     if (Number(pos.cost_lamports) / 1e9 >= target * stakeScale) continue;
     const curve = state.curves.get(mint);
@@ -404,16 +396,9 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const m = memOf(mint, slot);
     const price = curvePrice(state, mint);
     if (price <= 0) continue;
-    // keep adding only while the branch signal still holds at this price
-    const dip200 = 1 - price / peakPrice(m, slot, 200);
-    const real = realSol(state, mint);
-    const signalHolds =
-      pm.branch === 'graduation'
-        ? real >= GM_REAL_MIN && real <= GM_REAL_MAX + 7 && dip200 >= GM_DIP_MIN
-        : pm.branch === 'pullback'
-          ? dip200 >= MP_DIP_MIN && dip200 <= MP_DIP_MAX + 0.05
-          : dip200 >= DD_DIP_MIN;
-    if (!signalHolds) continue;
+    // keep adding only while the wave is still blowing
+    if (netFlow(m, slot, 60) < WV_FLOW60_MIN) continue;
+    if (1 - price / peakPrice(m, slot, 200) < WV_DIP_MIN) continue;
     const want = SOL(0.12 * stakeScale);
     const cap = state.maxBuyLamports(mint);
     const spend = want < cap ? want : cap;
