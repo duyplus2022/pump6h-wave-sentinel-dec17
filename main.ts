@@ -84,16 +84,16 @@ const COOLDOWN_SLOTS = 200;
 // Scalp exits: the wave is the trade. Sell when 20-slot flow turns negative, take
 // half at +30%, trail the rest tight, hard-stop at -12%, and never sit in a position
 // that is not working after 80 slots.
-const TP1_PCT = 0.5; // sell half
-const TRAIL_ARM_PCT = 0.3;
-const TRAIL_PCT = 0.18;
+const TP1_PCT = 1.0; // sell half at 2x
+const TRAIL_ARM_PCT = 0.5;
+const TRAIL_PCT = 0.25;
 const TIME_STOP_SLOTS = 120;
 const TIME_STOP_MAX_GAIN = 0.1;
 const FADE_SLOTS = 40; // no trades for this long on a held coin -> exit
 const HARD_STOP_PCT = 0.12;
 // Gradwave exits: ride to completion behind a wider trail; no flow/time exits.
-const GW_TRAIL_ARM_PCT = 0.2;
-const GW_TRAIL_PCT = 0.2;
+const GW_TRAIL_ARM_PCT = 0.3;
+const GW_TRAIL_PCT = 0.25;
 const GW_REAL_FLOOR = 40;
 const GW_HARD_STOP_PCT = 0.15;
 const GW_FADE_SLOTS = 150;
@@ -445,9 +445,12 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const m = memOf(mint, slot);
     const price = curvePrice(state, mint);
     if (price <= 0) continue;
-    // keep adding only while the wave is still blowing
+    // keep adding only while the wave is still blowing and the position is winning:
+    // every add pays the 1.25% curve fee again, so adds into losers just burn fees
     if (netFlow(m, slot, 60) < WV_FLOW60_MIN) continue;
     if (1 - price / peakPrice(m, slot, 200) < WV_DIP_MIN) continue;
+    const avgCost = Number(pos.cost_lamports) / Number(pos.token_amount);
+    if (avgCost <= 0 || price / avgCost - 1 < 0.05) continue;
     const want = SOL(0.12 * stakeScale);
     const cap = state.maxBuyLamports(mint);
     const spend = want < cap ? want : cap;
