@@ -35,8 +35,8 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 // the graduation band (real >= 48) get a bigger target stake.
 const WV_AGE_MAX = 300;
 const WV_TRADES_MIN = 15;
-const WV_FLOW60_MIN = 20;
-const WV_BUYERS_MIN = 12;
+const WV_FLOW60_MIN = 24;
+const WV_BUYERS_MIN = 14;
 const WV_DIP_MIN = 0.05;
 const WV_REAL_MIN = 8;
 const WV_MAX_ENTRIES_PER_MINT = 2;
