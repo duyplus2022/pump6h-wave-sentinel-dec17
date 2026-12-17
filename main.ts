@@ -38,7 +38,8 @@ const IG_FLOW_MIN = 1.5; // net SOL since first sight (window capped at 120 slot
 const IG_BUYERS_MIN = 5;
 const IG_AGE_MAX = 120;
 const IG_MAX_MULTIPLE = 3; // price vs first-trade price
-const IG_STAKE = 0.25;
+const IG_STAKE = 0.25; // first bite; the builder keeps adding (see below)
+const IG_TARGET = 0.8; // total SOL to accumulate while the signal holds
 const IG_SLIPPAGE_BPS = 300; // fast tape: fill certainty beats passive bidding here
 
 // Runner — a mid-size curve still climbing hard on sustained two-window flow.
@@ -48,6 +49,7 @@ const RN_FLOW120_MIN = 3.0;
 const RN_BUYERS_MIN = 6;
 const RN_DIP_MAX = 0.05;
 const RN_STAKE = 0.2;
+const RN_TARGET = 0.6;
 const RN_SLIPPAGE_BPS = 0;
 
 // Retail Micro-Pullback (established coins only)
@@ -91,7 +93,7 @@ const FADE_SLOTS = 150; // no trades for this long on a held coin -> exit
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
-const MAX_POSITIONS = 12;
+const MAX_POSITIONS = 5; // the harness caps open positions at 5; concentrate
 const DD_HALVE = 0.25;
 const DD_STOP = 0.4;
 
@@ -279,7 +281,9 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
     if (price <= 0) continue;
     if (price > pm.peakPrice) pm.peakPrice = price;
     const m = memOf(mint, slot);
-    const gain = price / pm.entryPrice - 1;
+    // gain off the average fill cost (fees included), so accumulation is priced right
+    const avgCost = pos.token_amount > 0n ? Number(pos.cost_lamports) / Number(pos.token_amount) : pm.entryPrice;
+    const gain = avgCost > 0 ? price / avgCost - 1 : 0;
     const drawFromPeak = pm.peakPrice > 0 ? 1 - price / pm.peakPrice : 0;
     const heldSlots = slot - pm.entrySlot;
 
@@ -290,7 +294,7 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
     } else {
       if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
       else if (bigSell.has(mint) && gain < TRAIL_ARM_PCT) sellAll = true;
-      else if (pm.peakPrice >= pm.entryPrice * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
+      else if (pm.peakPrice >= avgCost * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
       else if (realSol(state, mint) >= GRAD_LOCK_SOL && gain > 0.5) sellAll = true;
       else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
       else if (slot - m.lastTradeSlot >= FADE_SLOTS) sellAll = true;
@@ -396,6 +400,31 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     ) {
       tryBuy(mint, DD_STAKE, DD_SLIPPAGE_BPS, 'deepdip');
     }
+  }
+
+  // Position builder: the per-reply buy cap is 1% of real reserve, so a real stake
+  // is accumulated over consecutive batches while the entry signal still holds.
+  for (const [mint, pm] of held) {
+    if (pm.probe || pm.soldHalf) continue;
+    const pos = state.positions.get(mint);
+    if (!pos || pendingOn(state, mint)) continue;
+    const target = pm.branch === 'ignition' ? IG_TARGET : pm.branch === 'runner' ? RN_TARGET : 0;
+    if (target <= 0) continue;
+    if (Number(pos.cost_lamports) / 1e9 >= target * stakeScale) continue;
+    const curve = state.curves.get(mint);
+    if (!curve || curve.complete) continue;
+    const m = memOf(mint, slot);
+    const price = curvePrice(state, mint);
+    if (price <= 0) continue;
+    if (netFlow(m, slot, 30) <= 0) continue; // flow broke: stop adding
+    if (m.firstPrice > 0 && price > m.firstPrice * 6) continue; // already ran: let the trail work
+    if (realSol(state, mint) > 60) continue;
+    const want = SOL(0.25 * stakeScale);
+    const cap = state.maxBuyLamports(mint);
+    const spend = want < cap ? want : cap;
+    if (spend < SOL(0.03) || spend > freeCash) continue;
+    orders.push({ side: 'buy', mint, quote_lamports: spend, max_slippage_bps: 300, client_id: nextId('a') });
+    freeCash -= spend;
   }
 
   // Guardrail governor: probes only in the back half, and only while the round-trip
