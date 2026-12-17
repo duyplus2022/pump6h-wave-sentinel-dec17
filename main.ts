@@ -27,50 +27,67 @@ import type { BotState, Batch, OrderInput, Pubkey } from './vendor/makefun-bot.t
 
 const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 
-// Graduation Magnet
-const GM_REAL_MIN = 48; // SOL of real reserve
-const GM_REAL_MAX = 70;
-const GM_FLOW_MIN = 1.2; // SOL net flow over the flow window
-const GM_FLOW120_MIN = 2.0; // and sustained over two windows: the curve is really climbing
-const GM_BUYERS_MIN = 6;
-const GM_STAKE = 0.4;
-const GM_SLIPPAGE_BPS = 100;
+// Ignition Dip — the primary branch. A young coin in its first inflow wave: strong
+// net flow and several distinct buyers, bought only on a pullback of >=8% off the
+// 100-slot peak, with a 0-bps passive bid so the fill lands at or below the
+// decision price. Buying the 48-70 SOL band instead means buying the distribution
+// top: on the dev window those coins peak right at the band and bleed to zero.
+const IG_REAL_MIN = 3;
+const IG_REAL_MAX = 40;
+const IG_FLOW40_MIN = 1.0;
+const IG_BUYERS_MIN = 5;
+const IG_DIP_MIN = 0.08;
+const IG_DIP_MAX = 0.35;
+const IG_AGE_MAX = 3000;
+const IG_STAKE = 0.3;
+const IG_SLIPPAGE_BPS = 0;
 
-// Retail Micro-Pullback
-const MP_REAL_MIN = 12;
+// Runner — a mid-size curve still climbing hard on sustained two-window flow.
+const RN_REAL_MIN = 25;
+const RN_REAL_MAX = 48;
+const RN_FLOW120_MIN = 3.0;
+const RN_BUYERS_MIN = 6;
+const RN_DIP_MAX = 0.05;
+const RN_STAKE = 0.3;
+const RN_SLIPPAGE_BPS = 0;
+
+// Retail Micro-Pullback (established coins only)
+const MP_REAL_MIN = 15;
 const MP_REAL_MAX = 48;
 const MP_DIP_MIN = 0.12; // fraction below recent peak
 const MP_DIP_MAX = 0.25;
 const MP_FLOW30_MIN = 0.15; // buyers must already be returning
 const MP_RECOVERY = 1.02; // price must sit 2% above its 30-slot low: the dip is turning
 const MP_BUYERS_MIN = 4;
-const MP_STAKE = 0.35;
-const MP_SLIPPAGE_BPS = 25; // passive bid: fill only at/below decision price
+const MP_AGE_MIN = 600;
+const MP_STAKE = 0.25;
+const MP_SLIPPAGE_BPS = 0; // passive bid: fill only at/below decision price
 
-// Deep-Dip Reversion
-const DD_REAL_MIN = 8;
+// Deep-Dip Reversion (established coins only)
+const DD_REAL_MIN = 15;
 const DD_DIP_MIN = 0.35;
 const DD_FLOW30_MIN = 0.3;
+const DD_AGE_MIN = 600;
 const DD_STAKE = 0.2;
-const DD_SLIPPAGE_BPS = 25;
+const DD_SLIPPAGE_BPS = 0;
 
 // Shared entry filters
-const MIN_AGE_SLOTS = 300;
-const MIN_TRADES = 40;
+const MIN_AGE_SLOTS = 60;
+const MIN_TRADES = 15;
 const ACTIVE_WINDOW = 30; // slots; a coin must have traded this recently
 const ACTIVE_MIN_TRADES = 3;
-const COOLDOWN_SLOTS = 400;
+const COOLDOWN_SLOTS = 200;
 
 // Exits: winners run. One partial take at +30%, then a wide trailing stop does the
 // rest; the time stop only cuts dead money (a position that never got going).
-const TP1_PCT = 0.3; // sell a third
-const TRAIL_ARM_PCT = 0.15;
-const TRAIL_PCT = 0.18;
-const STOP_PCT = 0.1;
-const TIME_STOP_SLOTS = 1200;
+const TP1_PCT = 0.25; // sell half
+const TRAIL_ARM_PCT = 0.1;
+const TRAIL_PCT = 0.15;
+const STOP_PCT = 0.12;
+const TIME_STOP_SLOTS = 600;
 const TIME_STOP_MAX_GAIN = 0.05;
 const BIG_SELL_SOL = 1.0; // a single sell this large on a held coin trips an exit
-const FADE_SLOTS = 150; // no trades for this long on a held coin -> exit
+const FADE_SLOTS = 120; // no trades for this long on a held coin -> exit
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
@@ -281,7 +298,7 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
       held.delete(mint);
       m.cooldownUntil = slot + COOLDOWN_SLOTS;
     } else if (sellThird) {
-      orders.push({ side: 'sell', mint, token_amount: pos.token_amount / 3n, max_slippage_bps: 1000, client_id: nextId('h') });
+      orders.push({ side: 'sell', mint, token_amount: pos.token_amount / 2n, max_slippage_bps: 1000, client_id: nextId('h') });
       pm.soldHalf = true;
     }
   }
@@ -310,7 +327,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const spend = want < cap ? want : cap;
     if (spend < SOL(0.05)) return false;
     if (spend > freeCash) return false;
-    const tag = branch === 'graduation' ? 'g' : branch === 'pullback' ? 'p' : branch === 'deepdip' ? 'd' : 'q';
+    const tag = branch === 'ignition' ? 'i' : branch === 'runner' ? 'r' : branch === 'pullback' ? 'p' : branch === 'deepdip' ? 'd' : 'q';
     orders.push({ side: 'buy', mint, quote_lamports: spend, max_slippage_bps: slippageBps, client_id: nextId(tag) });
     freeCash -= spend;
     slotsLeft--;
@@ -353,17 +370,28 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
 
     const buyers = recentBuyers(m, slot, FLOW_WINDOW);
     const recovering = price >= lowPrice(m, slot, 30) * MP_RECOVERY;
+    const age = slot - m.firstSeenSlot;
+    const dip100 = 1 - price / peakPrice(m, slot, 100);
     if (
-      real >= GM_REAL_MIN && real <= GM_REAL_MAX && flow >= GM_FLOW_MIN &&
-      netFlow(m, slot, 120) >= GM_FLOW120_MIN && buyers >= GM_BUYERS_MIN && dip <= 0.03
+      age <= IG_AGE_MAX && real >= IG_REAL_MIN && real <= IG_REAL_MAX &&
+      netFlow(m, slot, 40) >= IG_FLOW40_MIN && buyers >= IG_BUYERS_MIN &&
+      dip100 >= IG_DIP_MIN && dip100 <= IG_DIP_MAX
     ) {
-      tryBuy(mint, GM_STAKE, GM_SLIPPAGE_BPS, 'graduation');
+      tryBuy(mint, IG_STAKE, IG_SLIPPAGE_BPS, 'ignition');
     } else if (
-      real >= MP_REAL_MIN && real <= MP_REAL_MAX && dip >= MP_DIP_MIN && dip <= MP_DIP_MAX &&
+      real >= RN_REAL_MIN && real <= RN_REAL_MAX && netFlow(m, slot, 120) >= RN_FLOW120_MIN &&
+      buyers >= RN_BUYERS_MIN && dip <= RN_DIP_MAX
+    ) {
+      tryBuy(mint, RN_STAKE, RN_SLIPPAGE_BPS, 'runner');
+    } else if (
+      age >= MP_AGE_MIN && real >= MP_REAL_MIN && real <= MP_REAL_MAX && dip >= MP_DIP_MIN && dip <= MP_DIP_MAX &&
       netFlow(m, slot, 30) > MP_FLOW30_MIN && buyers >= MP_BUYERS_MIN && recovering
     ) {
       tryBuy(mint, MP_STAKE, MP_SLIPPAGE_BPS, 'pullback');
-    } else if (real >= DD_REAL_MIN && dip >= DD_DIP_MIN && netFlow(m, slot, 30) > DD_FLOW30_MIN && buyers >= 3 && recovering) {
+    } else if (
+      age >= DD_AGE_MIN && real >= DD_REAL_MIN && dip >= DD_DIP_MIN &&
+      netFlow(m, slot, 30) > DD_FLOW30_MIN && buyers >= 3 && recovering
+    ) {
       tryBuy(mint, DD_STAKE, DD_SLIPPAGE_BPS, 'deepdip');
     }
   }
