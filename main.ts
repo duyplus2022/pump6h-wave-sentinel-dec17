@@ -34,12 +34,12 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 // and the price still within 3x of its first trade. Later entries buy the top of
 // the distribution; the 48-70 SOL band peaks and bleeds to zero.
 const IG_REAL_MAX = 25;
-const IG_FLOW_MIN = 1.5; // net SOL since first sight (window capped at 120 slots)
-const IG_BUYERS_MIN = 5;
-const IG_AGE_MAX = 120;
-const IG_MAX_MULTIPLE = 3; // price vs first-trade price
-const IG_STAKE = 0.25; // first bite; the builder keeps adding (see below)
-const IG_TARGET = 0.8; // total SOL to accumulate while the signal holds
+const IG_FLOW_MIN = 1.0; // net SOL since first sight (window capped at 120 slots)
+const IG_BUYERS_MIN = 4;
+const IG_AGE_MAX = 90;
+const IG_MAX_MULTIPLE = 2.5; // price vs first-trade price
+const IG_STAKE = 0.3; // first bite; the builder adds only to winners (see below)
+const IG_TARGET = 0.6; // total SOL to accumulate while the position is winning
 const IG_SLIPPAGE_BPS = 300; // fast tape: fill certainty beats passive bidding here
 
 // Runner — a mid-size curve still climbing hard on sustained two-window flow.
@@ -90,6 +90,7 @@ const TIME_STOP_SLOTS = 2000;
 const TIME_STOP_MAX_GAIN = 0;
 const BIG_SELL_SOL = 2.0; // a single sell this large on a held coin trips an exit
 const FADE_SLOTS = 150; // no trades for this long on a held coin -> exit
+const FLOW_BREAK_SOL = -0.5; // 30-slot net flow below this on a non-winning position -> exit, recycle
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
@@ -296,6 +297,7 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
       else if (bigSell.has(mint) && gain < TRAIL_ARM_PCT) sellAll = true;
       else if (pm.peakPrice >= avgCost * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
       else if (realSol(state, mint) >= GRAD_LOCK_SOL && gain > 0.5) sellAll = true;
+      else if (gain < 0.2 && netFlow(m, slot, 30) < FLOW_BREAK_SOL) sellAll = true;
       else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
       else if (slot - m.lastTradeSlot >= FADE_SLOTS) sellAll = true;
     }
@@ -417,6 +419,8 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const price = curvePrice(state, mint);
     if (price <= 0) continue;
     if (netFlow(m, slot, 30) <= 0) continue; // flow broke: stop adding
+    const avgCost = Number(pos.cost_lamports) / Number(pos.token_amount);
+    if (avgCost <= 0 || price / avgCost - 1 < 0.1) continue; // only add to winners
     if (m.firstPrice > 0 && price > m.firstPrice * 6) continue; // already ran: let the trail work
     if (realSol(state, mint) > 60) continue;
     const want = SOL(0.25 * stakeScale);
