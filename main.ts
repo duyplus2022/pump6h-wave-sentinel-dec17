@@ -36,8 +36,8 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 const GM_REAL_MIN = 50;
 const GM_REAL_MAX = 68;
 const GM_DIP_MIN = 0.05;
-const GM_STAKE = 0.5;
-const GM_TARGET = 0.8;
+const GM_STAKE = 0.15;
+const GM_TARGET = 0.45;
 const GM_SLIPPAGE_BPS = 0;
 
 // Retail Micro-Pullback (established coins only)
@@ -48,8 +48,8 @@ const MP_DIP_MAX = 0.25;
 const MP_FLOW30_MIN = 0; // buyers must already be returning
 const MP_BUYERS_MIN = 4;
 const MP_AGE_MIN = 400;
-const MP_STAKE = 0.35;
-const MP_TARGET = 0.5;
+const MP_STAKE = 0.12;
+const MP_TARGET = 0.4;
 const MP_SLIPPAGE_BPS = 0; // passive bid: fill only at/below decision price
 
 // Deep-Dip Reversion (established coins only)
@@ -57,8 +57,8 @@ const DD_REAL_MIN = 10;
 const DD_DIP_MIN = 0.3;
 const DD_FLOW30_MIN = 0;
 const DD_AGE_MIN = 400;
-const DD_STAKE = 0.25;
-const DD_TARGET = 0.35;
+const DD_STAKE = 0.1;
+const DD_TARGET = 0.3;
 const DD_SLIPPAGE_BPS = 0;
 
 // Shared entry filters
@@ -66,20 +66,20 @@ const MIN_AGE_SLOTS = 200;
 const MIN_TRADES = 25;
 const ACTIVE_WINDOW = 30; // slots; a coin must have traded this recently
 const ACTIVE_MIN_TRADES = 3;
-const COOLDOWN_SLOTS = 250;
+const COOLDOWN_SLOTS = 120;
 
 // Exits: graduation positions ride to completion behind a 25% trail (armed +15%)
 // with a real-reserve floor exit; pullback/deep-dip positions take profit fast.
 // A hard stop frees the slot; fade/time exits recycle dead money.
-const TP1_PCT = 0.18; // pullback/deep-dip: sell half
-const TRAIL_ARM_PCT = 0.15;
-const TRAIL_PCT = 0.25;
-const GM_REAL_FLOOR = 35; // graduation thesis broken below this real reserve
-const TIME_STOP_SLOTS = 900;
-const TIME_STOP_MAX_GAIN = 0.05;
+const TP1_PCT = 0.4; // sell half
+const TRAIL_ARM_PCT = 0.25;
+const TRAIL_PCT = 0.2;
+const GM_REAL_FLOOR = 40; // graduation thesis broken below this real reserve
+const TIME_STOP_SLOTS = 500;
+const TIME_STOP_MAX_GAIN = 0;
 const BIG_SELL_SOL = 1.5; // a single sell this large on a held coin trips an exit
-const FADE_SLOTS = 150; // no trades for this long on a held coin -> exit
-const HARD_STOP_PCT = 0.15;
+const FADE_SLOTS = 100; // no trades for this long on a held coin -> exit
+const HARD_STOP_PCT = 0.18;
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
@@ -282,7 +282,8 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
     if (pm.probe) {
       if (gain >= 0.06 || gain <= -0.06 || heldSlots >= PROBE_HOLD_SLOTS) sellAll = true;
     } else if (pm.branch === 'graduation') {
-      if (realSol(state, mint) < GM_REAL_FLOOR) sellAll = true;
+      if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
+      else if (realSol(state, mint) < GM_REAL_FLOOR) sellAll = true;
       else if (pm.peakPrice >= avgCost * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
       else if (gain <= -HARD_STOP_PCT) sellAll = true;
       else if (heldSlots >= TIME_STOP_SLOTS && gain < TIME_STOP_MAX_GAIN) sellAll = true;
@@ -297,11 +298,11 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
     }
 
     if (sellAll) {
-      orders.push({ side: 'sell', mint, token_amount: pos.token_amount, max_slippage_bps: 1500, client_id: nextId('x') });
+      orders.push({ side: 'sell', mint, token_amount: pos.token_amount, max_slippage_bps: 10000, client_id: nextId('x') });
       held.delete(mint);
       m.cooldownUntil = slot + COOLDOWN_SLOTS;
     } else if (sellThird) {
-      orders.push({ side: 'sell', mint, token_amount: pos.token_amount / 2n, max_slippage_bps: 1000, client_id: nextId('h') });
+      orders.push({ side: 'sell', mint, token_amount: pos.token_amount / 2n, max_slippage_bps: 10000, client_id: nextId('h') });
       pm.soldHalf = true;
     }
   }
@@ -413,7 +414,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
           ? dip200 >= MP_DIP_MIN && dip200 <= MP_DIP_MAX + 0.05
           : dip200 >= DD_DIP_MIN;
     if (!signalHolds) continue;
-    const want = SOL(0.25 * stakeScale);
+    const want = SOL(0.12 * stakeScale);
     const cap = state.maxBuyLamports(mint);
     const spend = want < cap ? want : cap;
     if (spend < SOL(0.03) || spend > freeCash) continue;
