@@ -79,13 +79,19 @@ const COOLDOWN_SLOTS = 200;
 // Scalp exits: the wave is the trade. Sell when 20-slot flow turns negative, take
 // half at +30%, trail the rest tight, hard-stop at -12%, and never sit in a position
 // that is not working after 80 slots.
-const TP1_PCT = 0.3; // sell half
-const TRAIL_ARM_PCT = 0.2;
-const TRAIL_PCT = 0.12;
-const TIME_STOP_SLOTS = 80;
+const TP1_PCT = 0.5; // sell half
+const TRAIL_ARM_PCT = 0.3;
+const TRAIL_PCT = 0.18;
+const TIME_STOP_SLOTS = 120;
 const TIME_STOP_MAX_GAIN = 0.1;
 const FADE_SLOTS = 40; // no trades for this long on a held coin -> exit
 const HARD_STOP_PCT = 0.12;
+// Gradwave exits: ride to completion behind a wider trail; no flow/time exits.
+const GW_TRAIL_ARM_PCT = 0.2;
+const GW_TRAIL_PCT = 0.2;
+const GW_REAL_FLOOR = 40;
+const GW_HARD_STOP_PCT = 0.15;
+const GW_FADE_SLOTS = 150;
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
@@ -280,6 +286,12 @@ function exitOrders(state: BotState, batch: Batch): OrderInput[] {
     let sellThird = false;
     if (pm.probe) {
       if (gain >= 0.06 || gain <= -0.06 || heldSlots >= PROBE_HOLD_SLOTS) sellAll = true;
+    } else if (pm.branch === 'gradwave') {
+      if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
+      else if (realSol(state, mint) < GW_REAL_FLOOR) sellAll = true;
+      else if (pm.peakPrice >= avgCost * (1 + GW_TRAIL_ARM_PCT) && drawFromPeak >= GW_TRAIL_PCT) sellAll = true;
+      else if (gain <= -GW_HARD_STOP_PCT) sellAll = true;
+      else if (slot - m.lastTradeSlot >= GW_FADE_SLOTS) sellAll = true;
     } else {
       if (gain >= TP1_PCT && !pm.soldHalf) sellThird = true;
       else if (pm.peakPrice >= avgCost * (1 + TRAIL_ARM_PCT) && drawFromPeak >= TRAIL_PCT) sellAll = true;
