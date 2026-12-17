@@ -35,14 +35,14 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 // the graduation band (real >= 48) get a bigger target stake.
 const WV_AGE_MAX = 300;
 const WV_TRADES_MIN = 15;
-const WV_FLOW60_MIN = 12;
+const WV_FLOW60_MIN = 10;
 const WV_BUYERS_MIN = 8;
 const WV_DIP_MIN = 0.05;
 const WV_REAL_MIN = 8;
 const WV_MAX_ENTRIES_PER_MINT = 2;
 const WV_REAL_MAX = 48;
 const WV_STAKE = 0.14;
-const WV_TARGET = 0.28;
+const WV_TARGET = 0.45;
 // Graduation lane: band coins on a violent wave, no dip requirement — the reference
 // run's two biggest winners entered at real 50-53 with dip ~0% and net60 +24/+50.
 const GW_REAL_MIN = 48;
@@ -94,8 +94,8 @@ const HARD_STOP_PCT = 0.12;
 // Gradwave exits: ride to completion behind a wider trail; no flow/time exits.
 const GW_TRAIL_ARM_PCT = 0.3;
 const GW_TRAIL_PCT = 0.25;
-const GW_REAL_FLOOR = 40;
-const GW_HARD_STOP_PCT = 0.15;
+const GW_REAL_FLOOR = 45;
+const GW_HARD_STOP_PCT = 0.12;
 const GW_FADE_SLOTS = 150;
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
@@ -451,7 +451,7 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     if (1 - price / peakPrice(m, slot, 200) < WV_DIP_MIN) continue;
     const avgCost = Number(pos.cost_lamports) / Number(pos.token_amount);
     if (avgCost <= 0 || price / avgCost - 1 < 0.05) continue;
-    const want = SOL(0.12 * stakeScale);
+    const want = SOL(0.2 * stakeScale);
     const cap = state.maxBuyLamports(mint);
     const spend = want < cap ? want : cap;
     if (spend < SOL(0.03) || spend > freeCash) continue;
