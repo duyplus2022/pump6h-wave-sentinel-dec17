@@ -30,45 +30,47 @@ const SOL = (n: number): bigint => BigInt(Math.round(n * 1_000_000)) * 1000n;
 // Graduation Magnet
 const GM_REAL_MIN = 48; // SOL of real reserve
 const GM_REAL_MAX = 70;
-const GM_FLOW_MIN = 0.8; // SOL net flow over the flow window
+const GM_FLOW_MIN = 1.2; // SOL net flow over the flow window
+const GM_BUYERS_MIN = 5;
 const GM_STAKE = 0.5;
-const GM_SLIPPAGE_BPS = 300;
+const GM_SLIPPAGE_BPS = 100;
 
 // Retail Micro-Pullback
 const MP_REAL_MIN = 12;
 const MP_REAL_MAX = 48;
-const MP_DIP_MIN = 0.1; // fraction below recent peak
+const MP_DIP_MIN = 0.12; // fraction below recent peak
 const MP_DIP_MAX = 0.25;
-const MP_FLOW_MIN = -0.3;
+const MP_FLOW30_MIN = 0; // buyers must already be returning
+const MP_BUYERS_MIN = 4;
 const MP_STAKE = 0.35;
-const MP_SLIPPAGE_BPS = 200;
+const MP_SLIPPAGE_BPS = 25; // passive bid: fill only at/below decision price
 
 // Deep-Dip Reversion
 const DD_REAL_MIN = 8;
-const DD_DIP_MIN = 0.28;
+const DD_DIP_MIN = 0.3;
 const DD_STAKE = 0.25;
-const DD_SLIPPAGE_BPS = 200;
+const DD_SLIPPAGE_BPS = 25;
 
 // Shared entry filters
-const MIN_AGE_SLOTS = 200;
-const MIN_TRADES = 25;
+const MIN_AGE_SLOTS = 300;
+const MIN_TRADES = 40;
 const ACTIVE_WINDOW = 30; // slots; a coin must have traded this recently
 const ACTIVE_MIN_TRADES = 3;
-const COOLDOWN_SLOTS = 150;
+const COOLDOWN_SLOTS = 300;
 
 // Exits
-const TP1_PCT = 0.18; // sell half
-const TP2_PCT = 0.38; // sell the rest
-const TRAIL_ARM_PCT = 0.06;
-const TRAIL_PCT = 0.12;
-const STOP_PCT = 0.13;
+const TP1_PCT = 0.25; // sell half
+const TP2_PCT = 0.6; // sell the rest
+const TRAIL_ARM_PCT = 0.08;
+const TRAIL_PCT = 0.1;
+const STOP_PCT = 0.1;
 const TIME_STOP_SLOTS = 800;
 const BIG_SELL_SOL = 1.0; // a single sell this large on a held coin trips an exit
 const FADE_SLOTS = 250; // no trades for this long on a held coin -> exit
 const GRAD_LOCK_SOL = 82; // real reserve at/above this: take profit before completion
 
 // Portfolio shell
-const MAX_POSITIONS = 8;
+const MAX_POSITIONS = 6;
 const DD_HALVE = 0.25;
 const DD_STOP = 0.4;
 
@@ -330,11 +332,15 @@ function entryOrders(state: BotState, batch: Batch, budget: number): OrderInput[
     const flow = netFlow(m, slot, FLOW_WINDOW);
     const real = realSol(state, mint);
 
-    if (real >= GM_REAL_MIN && real <= GM_REAL_MAX && flow >= GM_FLOW_MIN && dip <= 0.08) {
+    const buyers = recentBuyers(m, slot, FLOW_WINDOW);
+    if (real >= GM_REAL_MIN && real <= GM_REAL_MAX && flow >= GM_FLOW_MIN && buyers >= GM_BUYERS_MIN && dip <= 0.08) {
       tryBuy(mint, GM_STAKE, GM_SLIPPAGE_BPS, 'graduation');
-    } else if (real >= MP_REAL_MIN && real <= MP_REAL_MAX && dip >= MP_DIP_MIN && dip <= MP_DIP_MAX && flow >= MP_FLOW_MIN) {
+    } else if (
+      real >= MP_REAL_MIN && real <= MP_REAL_MAX && dip >= MP_DIP_MIN && dip <= MP_DIP_MAX &&
+      netFlow(m, slot, 30) > MP_FLOW30_MIN && buyers >= MP_BUYERS_MIN
+    ) {
       tryBuy(mint, MP_STAKE, MP_SLIPPAGE_BPS, 'pullback');
-    } else if (real >= DD_REAL_MIN && dip >= DD_DIP_MIN && netFlow(m, slot, 30) > 0) {
+    } else if (real >= DD_REAL_MIN && dip >= DD_DIP_MIN && netFlow(m, slot, 30) > 0 && buyers >= 3) {
       tryBuy(mint, DD_STAKE, DD_SLIPPAGE_BPS, 'deepdip');
     }
   }
